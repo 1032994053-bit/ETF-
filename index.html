@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>ETF 跌幅分析系统 (增强详情版)</title>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root { --primary: #3b82f6; --danger: #ef4444; --bg: #f1f5f9; }
+        
+        html, body { 
+            margin: 0; padding: 20px; 
+            overflow-x: hidden; 
+            background: var(--bg);
+            font-family: 'PingFang SC', sans-serif;
+            color: #1e293b;
+        }
+
+        .container { max-width: 1200px; margin: 0 auto; }
+        
+        .tabs-header { display: flex; gap: 4px; margin-bottom: -1px; overflow: hidden; align-items: flex-end; border-bottom: 1px solid #cbd5e0; }
+        #tabs-list { display: flex; gap: 4px; }
+        
+        .tab-wrapper { display: flex; align-items: center; background: #e2e8f0; border: 1px solid #cbd5e0; border-bottom: none; border-radius: 8px 8px 0 0; transition: 0.2s; }
+        .tab-wrapper.active { background: #fff; position: relative; z-index: 2; height: 45px; border-bottom: 2px solid #fff; margin-bottom: -1px; }
+        
+        .tab-btn { padding: 10px 15px; border: none; background: transparent; cursor: pointer; font-weight: 600; color: #64748b; white-space: nowrap; height: 100%; }
+        .tab-wrapper.active .tab-btn { color: var(--primary); }
+        
+        .sort-btn { padding: 0 5px; background: rgba(0,0,0,0.03); border: none; cursor: pointer; font-size: 10px; color: #94a3b8; height: 100%; display: flex; align-items: center; }
+        .sort-btn:hover { background: #cbd5e0; color: #1e293b; }
+
+        .add-tab { background: #10b981; color: white; border: none; padding: 8px 15px; border-radius: 6px; cursor: pointer; font-weight: bold; margin-left: 10px; margin-bottom: 5px; }
+
+        .tab-content { background: #fff; padding: 30px; border: 1px solid #cbd5e0; border-top: none; border-radius: 0 0 12px 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.05); display: none; min-height: 600px; position: relative; }
+        .tab-content.active { display: block; }
+
+        .del-page-btn { 
+            position: absolute; right: 30px; top: 20px; 
+            background: #fee2e2; color: var(--danger); border: 1px solid var(--danger); 
+            padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; z-index: 10;
+        }
+        .del-page-btn:hover { background: var(--danger); color: white; }
+
+        .drop-zone { border: 2px dashed var(--primary); padding: 80px 50px; text-align: center; color: var(--primary); cursor: pointer; background: #eff6ff; border-radius: 12px; margin-top: 50px; }
+        
+        .panel { background: #f8fafc; padding: 20px; border-radius: 12px; margin-bottom: 25px; border: 1px solid #e2e8f0; }
+        .control-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 15px; }
+        
+        .date-btn { background: #fff; border: 1px solid #cbd5e0; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; }
+        .stat-card { background: #fff; padding: 20px; border: 1px solid #e2e8f0; border-bottom: 4px solid var(--primary); border-radius: 10px; text-align: center; }
+        .value { font-size: 26px; font-weight: 800; }
+        .chart-container { height: 450px; width: 100%; margin-top: 25px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="tabs-header">
+        <div id="tabs-list"></div>
+        <button class="add-tab" onclick="createNewTab()">+ 新增分析</button>
+    </div>
+    <div id="tabs-container"></div>
+</div>
+
+<script>
+    let tabDataMap = {}; 
+    let tabOrder = []; 
+    const STORAGE_KEY = 'ETF_V7_FINAL';
+
+    window.onload = () => {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+            try {
+                const parsed = JSON.parse(saved);
+                tabDataMap = parsed.data || {};
+                tabOrder = parsed.order || [];
+                if (tabOrder.length > 0) {
+                    tabOrder.forEach(id => {
+                        renderTabLabel(id, tabDataMap[id]?.name || '分析页');
+                        renderTabContent(id);
+                    });
+                    switchTab(tabOrder[0]);
+                } else { createNewTab(); }
+            } catch (e) { createNewTab(); }
+        } else { createNewTab(); }
+    };
+
+    function saveToLocal() {
+        const dataToSave = {};
+        tabOrder.forEach(id => {
+            if(tabDataMap[id]) {
+                const thEl = document.getElementById('th-' + id);
+                dataToSave[id] = {
+                    name: document.getElementById('btn-text-' + id).innerText,
+                    raw: tabDataMap[id].raw,
+                    threshold: thEl ? thEl.value : 1.5,
+                    start: document.getElementById('s-' + id)?.value || '',
+                    end: document.getElementById('e-' + id)?.value || ''
+                };
+            }
+        });
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ data: dataToSave, order: tabOrder }));
+    }
+
+    function createNewTab() {
+        const id = 'tab-' + Date.now();
+        tabOrder.push(id);
+        renderTabLabel(id, '新分析页');
+        renderTabContent(id);
+        switchTab(id);
+        saveToLocal();
+    }
+
+    function renderTabLabel(id, name) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'tab-wrapper';
+        wrapper.id = 'wrapper-' + id;
+        wrapper.innerHTML = `
+            <button class="sort-btn" onclick="moveTab('${id}', -1); event.stopPropagation();">◀</button>
+            <button class="tab-btn" id="btn-text-${id}" onclick="switchTab('${id}')">${name}</button>
+            <button class="sort-btn" onclick="moveTab('${id}', 1); event.stopPropagation();">▶</button>
+        `;
+        document.getElementById('tabs-list').appendChild(wrapper);
+    }
+
+    function renderTabContent(id) {
+        const content = document.createElement('div');
+        content.className = 'tab-content';
+        content.id = id;
+        
+        const info = tabDataMap[id] || {};
+        const hasData = !!info.raw;
+        
+        content.innerHTML = `
+            <button class="del-page-btn" onclick="deleteTab('${id}')">彻底删除此页</button>
+            
+            <div id="drop-${id}" class="drop-zone" style="display:${hasData ? 'none' : 'block'}">
+                <b style="font-size:18px">拖入 Excel 文件开始分析</b>
+            </div>
+
+            <div id="ui-${id}" style="display:${hasData ? 'block' : 'none'}">
+                <div class="panel">
+                    <div class="control-row">
+                        <strong>跌幅阈值：</strong>
+                        <input type="number" id="th-${id}" value="${info.threshold || 1.5}" step="0.1" style="width:70px"> %
+                        <button class="action-btn" onclick="refreshAnalysis('${id}')">分析</button>
+                    </div>
+                    <div class="control-row">
+                        <strong>时间区间：</strong>
+                        <input type="date" id="s-${id}" value="${info.start || ''}"> 至 
+                        <input type="date" id="e-${id}" value="${info.end || ''}">
+                        <button class="date-btn" onclick="setQuickDate('${id}', 5)">5日</button>
+                        <button class="date-btn" onclick="setQuickDate('${id}', 30)">30日</button>
+                        <button class="date-btn" onclick="setQuickDate('${id}', 180)">半年</button>
+                        <button class="date-btn" onclick="setQuickDate('${id}', 365)">一年</button>
+                        <button class="date-btn" onclick="setQuickDate('${id}', 730)">两年</button>
+                        <button class="date-btn" onclick="setQuickDate('${id}', 1095)">三年</button>
+                    </div>
+                </div>
+                <div class="stats-grid">
+                    <div class="stat-card"><div>样本天数</div><div id="st1-${id}" class="value">0</div></div>
+                    <div class="stat-card"><div>触发次数</div><div id="st2-${id}" class="value" style="color:var(--danger)">0</div></div>
+                    <div class="stat-card"><div>发生概率</div><div id="st3-${id}" class="value">0%</div></div>
+                    <div class="stat-card"><div>最大下探</div><div id="st4-${id}" class="value">0%</div></div>
+                </div>
+                <div class="chart-container"><canvas id="canvas-${id}"></canvas></div>
+            </div>
+            <input type="file" id="file-${id}" style="display:none">
+        `;
+        document.getElementById('tabs-container').appendChild(content);
+
+        const fi = content.querySelector('input[type="file"]');
+        const dz = document.getElementById('drop-' + id);
+        dz.onclick = () => fi.click();
+        fi.onchange = (e) => handleFileImport(id, e.target.files[0]);
+        dz.ondragover = (e) => e.preventDefault();
+        dz.ondrop = (e) => { e.preventDefault(); handleFileImport(id, e.dataTransfer.files[0]); };
+
+        if(hasData) setTimeout(() => refreshAnalysis(id), 100);
+    }
+
+    function switchTab(id) {
+        document.querySelectorAll('.tab-wrapper').forEach(w => w.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        const activeWrapper = document.getElementById('wrapper-' + id);
+        const activeContent = document.getElementById(id);
+        if(activeWrapper && activeContent) {
+            activeWrapper.classList.add('active');
+            activeContent.classList.add('active');
+        }
+    }
+
+    function moveTab(id, direction) {
+        const index = tabOrder.indexOf(id);
+        const newIndex = index + direction;
+        if (newIndex >= 0 && newIndex < tabOrder.length) {
+            [tabOrder[index], tabOrder[newIndex]] = [tabOrder[newIndex], tabOrder[index]];
+            const list = document.getElementById('tabs-list');
+            const wrappers = Array.from(list.children);
+            const target = wrappers[index];
+            if(direction === 1) list.insertBefore(wrappers[newIndex], target);
+            else list.insertBefore(target, wrappers[newIndex]);
+            saveToLocal();
+        }
+    }
+
+    function deleteTab(id) {
+        if (!confirm("确定删除此页面吗？")) return;
+        document.getElementById('wrapper-' + id).remove();
+        document.getElementById(id).remove();
+        tabOrder = tabOrder.filter(tid => tid !== id);
+        delete tabDataMap[id];
+        if (tabOrder.length > 0) switchTab(tabOrder[0]);
+        else createNewTab();
+        saveToLocal();
+    }
+
+    function handleFileImport(id, file) {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const data = new Uint8Array(e.target.result);
+            const wb = XLSX.read(data, { type: 'array' });
+            const json = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+            const keys = Object.keys(json[0]);
+            
+            const dKey = keys.find(k => k.includes("时间") || k.includes("日期"));
+            const vKey = keys.find(k => k.includes("最深跌幅") && k.includes("%"));
+            const nKey = keys.find(k => k.includes("名称"));
+            // 新增：寻找涨跌幅列
+            const cKey = keys.find(k => k.includes("涨跌幅") || (k.includes("涨跌") && k.includes("%")));
+
+            document.getElementById('btn-text-' + id).innerText = (nKey && json[0][nKey]) ? json[0][nKey] : '已分析';
+            tabDataMap[id] = {
+                raw: json.map(row => {
+                    let d = row[dKey];
+                    if (!isNaN(d) && typeof d === 'number') d = new Date((d - 25569) * 86400 * 1000).toISOString().split('T')[0];
+                    let v = parseFloat(row[vKey]);
+                    let c = cKey ? parseFloat(row[cKey]) : null; // 提取涨跌幅
+                    return { 
+                        date: d, 
+                        val: v < 0 ? 0 : v,
+                        change: c // 保存涨跌幅数据
+                    };
+                }).filter(i => i.date).sort((a,b) => new Date(a.date) - new Date(b.date))
+            };
+            document.getElementById('ui-' + id).style.display = 'block';
+            document.getElementById('drop-' + id).style.display = 'none';
+            refreshAnalysis(id);
+        };
+        reader.readAsArrayBuffer(file);
+    }
+
+    function refreshAnalysis(id) {
+        const info = tabDataMap[id];
+        if(!info || !info.raw) return;
+        const th = parseFloat(document.getElementById('th-' + id).value);
+        const sdStr = document.getElementById('s-' + id).value || info.raw[0].date;
+        const edStr = document.getElementById('e-' + id).value || info.raw[info.raw.length-1].date;
+        document.getElementById('s-' + id).value = sdStr;
+        document.getElementById('e-' + id).value = edStr;
+
+        const filtered = info.raw.filter(i => i.date >= sdStr && i.date <= edStr);
+        if (filtered.length === 0) return;
+
+        const triggered = filtered.filter(i => i.val >= th);
+        document.getElementById('st1-' + id).innerText = filtered.length;
+        document.getElementById('st2-' + id).innerText = triggered.length;
+        document.getElementById('st3-' + id).innerText = ((triggered.length/filtered.length)*100).toFixed(2) + "%";
+        document.getElementById('st4-' + id).innerText = Math.max(...filtered.map(i => i.val)).toFixed(2) + "%";
+
+        const ctx = document.getElementById('canvas-' + id).getContext('2d');
+        if (info.chartInstance) info.chartInstance.destroy();
+        info.chartInstance = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: filtered.map(i => i.date),
+                datasets: [{
+                    label: '跌幅%',
+                    // 将涨跌幅附加到 data 对象中，方便 Tooltip 调用
+                    data: filtered.map(i => ({ x: i.date, y: i.val, change: i.change })),
+                    backgroundColor: filtered.map(i => i.val >= th ? '#ef4444' : '#cbd5e0'),
+                    borderRadius: 4
+                }]
+            },
+            options: {
+                responsive: true, 
+                maintainAspectRatio: false,
+                plugins: {
+                    tooltip: {
+                        callbacks: {
+                            // 自定义详情窗内容
+                            label: function(context) {
+                                let label = context.dataset.label || '';
+                                if (label) label += ': ';
+                                if (context.parsed.y !== null) {
+                                    label += context.parsed.y.toFixed(2) + '%';
+                                }
+                                return label;
+                            },
+                            afterLabel: function(context) {
+                                // 这里增加收盘涨跌幅显示
+                                const changeVal = context.raw.change;
+                                const displayVal = (changeVal !== null && !isNaN(changeVal)) ? changeVal.toFixed(2) + '%' : '--';
+                                return `收盘%：${displayVal}`;
+                            }
+                        }
+                    }
+                },
+                scales: { 
+                    y: { 
+                        beginAtZero: true, 
+                        ticks: { stepSize: 0.5, callback: v => v + "%" } 
+                    } 
+                }
+            }
+        });
+        saveToLocal();
+    }
+
+    function setQuickDate(id, days) {
+        const raw = tabDataMap[id].raw;
+        const lastDate = raw[raw.length-1].date;
+        const start = new Date(lastDate);
+        start.setDate(start.getDate() - days);
+        document.getElementById('s-' + id).value = start.toISOString().split('T')[0];
+        document.getElementById('e-' + id).value = lastDate;
+        refreshAnalysis(id);
+    }
+</script>
+</body>
+</html>
